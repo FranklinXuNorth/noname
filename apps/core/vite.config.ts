@@ -33,6 +33,10 @@ export default defineConfig({
 			"/getFileList": "http://127.0.0.1:" + port.server,
 			"/createDir": "http://127.0.0.1:" + port.server,
 			"/removeDir": "http://127.0.0.1:" + port.server,
+			// 仓库 data/ 下 JSON 的专用读写通道（文件服务里受 dataDir 白名单限制）
+			"/readDataFile": "http://127.0.0.1:" + port.server,
+			"/writeDataFile": "http://127.0.0.1:" + port.server,
+			"/listDataFiles": "http://127.0.0.1:" + port.server,
 		},
 	},
 });

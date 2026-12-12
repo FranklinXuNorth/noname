@@ -23,3 +23,7 @@ Thumbs.db
 
 # Skill for private use
 .agents/skills/*-selfuse
+
+# 游戏运行时的临时文件（data/settings.json、data/save.json 本身要进仓库）
+data/*.broken.json
+data/*.tmp
