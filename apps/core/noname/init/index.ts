@@ -2,6 +2,8 @@
 import { rootURL, lib, game, get, _status, ui, ai } from "noname";
 import { userAgentLowerCase } from "@/util/index.js";
 import * as config from "@/util/config.js";
+// 仓库 JSON 持久化（设置 / 对局进度 / 背景音乐），见 docs/foma-persist.md
+import * as fomaPersist from "@/util/foma-persist.js";
 import { setOnError } from "@/util/error.ts";
 import { security, initializeSandboxRealms } from "@/util/sandbox.js";
 import { CacheContext } from "@/library/cache/cacheContext.js";
@@ -501,6 +503,8 @@ export async function boot() {
 		await importMode(result);
 	}
 	lib.storage = (await config.load(lib.config.mode, "data")) || {};
+	// 仓库 save.json 里的模式存档优先于 indexedDB
+	fomaPersist.applySavedModeStorage();
 
 	const libOnload2 = lib.onload2;
 	delete lib.onload2;
@@ -514,6 +518,8 @@ export async function boot() {
 
 	const currentMode = lib.imported.mode[lib.config.mode];
 	loadMode(currentMode);
+	// 模式方法已注入 game，此时才能接管选将与回合循环；必须在 start 事件创建前完成
+	fomaPersist.prepareResume();
 	// 为了模式扩展，两个东西删不了
 	lib.init.start = currentMode.start;
 	lib.init.startBefore = currentMode.startBefore;
@@ -593,6 +599,8 @@ export async function boot() {
 	}
 
 	ui.create.arena();
+	// 音乐元素已在 arena 里创建好，这里接回上次的曲目与进度
+	fomaPersist.onAfterArena();
 	game.createEvent("game", false).setContent(lib.init.start);
 	if (lib.mode[lib.config.mode] && lib.mode[lib.config.mode].fromextension) {
 		const startstr = currentMode.start.toString();
@@ -841,6 +849,9 @@ async function loadConfig() {
 	});
 	lib.db = event.target.result;
 
+	// 先读仓库 data/ 下的 settings.json / save.json（不可用时返回 null，完全走原逻辑）
+	const persistedConfig = await fomaPersist.bootstrapFromFiles();
+
 	let result;
 	// 懒人包配置
 	const hasConfigTxt = (await game.promises.checkFile("noname.config.txt")) === 1;
@@ -863,9 +874,13 @@ async function loadConfig() {
 		}
 		lib.init.background();
 		await game.promises.removeFile("noname.config.txt").catch(e => console.error(e));
+	} else if (persistedConfig) {
+		// 仓库里的设置优先于 indexedDB
+		result = persistedConfig;
 	} else {
 		result = await game.getDB("config");
 	}
+	fomaPersist.primeSettingsCache(result);
 
 	// 读取模式
 	if (result.mode) {

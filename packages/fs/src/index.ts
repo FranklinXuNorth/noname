@@ -29,6 +29,13 @@ export const defaultConfig = {
 	port: 8089,
 	debug: false,
 	dirname: cwd(),
+	/**
+	 * 独立的“数据目录”，用于存放游戏自身要落盘的 JSON（设置/对局存档等）。
+	 *
+	 * 它通常位于 `dirname` 之外（仓库根的 `data/`），所以不能复用 `dirname` 的白名单；
+	 * 为空时不开放数据读写接口。详见 `createDataHandler`。
+	 */
+	dataDir: "",
 };
 
 function createFsHandler(dirname: string) {
@@ -56,6 +63,48 @@ function createFsHandler(dirname: string) {
 	};
 
 	return { join, ensureSafe, wrap };
+}
+
+/**
+ * 数据目录读写白名单。
+ *
+ * 与 `createFsHandler` 的 `dirname` 白名单相互独立：这里只服务于游戏落盘用的 JSON 文件，
+ * 约定必须位于 `dataDir` 之内、且扩展名为 `.json`，避免把“能写设置文件”变成“能写任意文件”。
+ */
+function createDataHandler(dataDir: string) {
+	const root = path.resolve(dataDir);
+	const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+
+	const ensureSafeData = (url: unknown) => {
+		if (typeof url != "string" || !url.trim()) {
+			throw new Error("缺少文件名");
+		}
+		const full = path.resolve(root, url);
+		if (full === root) {
+			throw new Error("需要指定文件名");
+		}
+		if (!full.startsWith(prefix)) {
+			throw new Error(`只能访问 ${root} 下的文件`);
+		}
+		if (path.extname(full) !== ".json") {
+			throw new Error("只允许读写 .json 文件");
+		}
+		return full;
+	};
+
+	/** 列目录用：允许 dataDir 本身，但仍禁止越界 */
+	const ensureSafeDir = (url: unknown) => {
+		if (typeof url != "string" || !url.trim()) {
+			return root;
+		}
+		const full = path.resolve(root, url);
+		if (full !== root && !full.startsWith(prefix)) {
+			throw new Error(`只能访问 ${root} 下的文件`);
+		}
+		return full;
+	};
+
+	return { root, ensureSafeData, ensureSafeDir };
 }
 
 export default function createApp(config: Partial<typeof defaultConfig> = {}) {
@@ -194,6 +243,59 @@ export default function createApp(config: Partial<typeof defaultConfig> = {}) {
 			}
 		})
 	);
+
+	// 数据目录（仓库 data/ 下的 JSON）：与上面基于 dirname 的接口互相独立，权限更窄
+	if (cfg.dataDir) {
+		const { root: dataRoot, ensureSafeData, ensureSafeDir } = createDataHandler(cfg.dataDir);
+
+		app.get(
+			"/listDataFiles",
+			wrap(async ({ dir }: { dir?: string }) => {
+				const full = ensureSafeDir(dir);
+				const stat = await fs.stat(full).catch(() => null);
+				if (!stat) return { folders: [], files: [] };
+				if (stat.isFile()) throw new Error("路径不是文件夹");
+				const entries = await fs.readdir(full);
+				const files: string[] = [];
+				const folders: string[] = [];
+				await Promise.all(
+					entries.map(async entry => {
+						const s = await fs.stat(path.join(full, entry));
+						s.isDirectory() ? folders.push(entry) : files.push(entry);
+					})
+				);
+				return { folders, files };
+			})
+		);
+
+		app.get(
+			"/readDataFile",
+			wrap(async ({ fileName }: { fileName: string }) => {
+				return await fs.readFile(ensureSafeData(fileName), "utf-8");
+			})
+		);
+
+		app.post(
+			"/writeDataFile",
+			{
+				bodyLimit: 10 * 1024 * 1024,
+			},
+			wrap(async ({ path: p, data }: { path: string; data: number[] }) => {
+				const full = ensureSafeData(p);
+				if (!Array.isArray(data) || data.some(byte => !Number.isInteger(byte) || byte < 0 || byte > 255)) {
+					throw new Error("data 必须是 0-255 的整数数组");
+				}
+				await fs.mkdir(path.dirname(full), { recursive: true });
+				// 先写临时文件再改名，避免写到一半崩溃把 JSON 写坏
+				const temp = `${full}.tmp`;
+				await fs.writeFile(temp, Buffer.from(data));
+				await fs.rename(temp, full);
+				return true;
+			})
+		);
+
+		console.log(`Data directory: ${dataRoot}`);
+	}
 
 	app.setNotFoundHandler((req, reply) => {
 		reply.code(404).send("Sorry can't find that!");
